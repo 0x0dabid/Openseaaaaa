@@ -490,9 +490,9 @@
       </button>
     </div>
     <div class="error-msg" id="errorMsg"></div>
-    <div class="api-note">
-      <strong>⚠️ API Setup Required</strong>
-      Connect your OpenSea API key in the <code>OPENSEA_API_KEY</code> variable below. This demo uses mock data — swap <code>fetchMockData()</code> with live OpenSea API calls when ready.
+    <div class="api-note" id="apiNote">
+      <strong>ℹ️ Worker Proxy Mode</strong>
+      API calls are routed through a Cloudflare Worker so your OpenSea key stays secret. Set <code>WORKER_URL</code> in the script below to your deployed Worker URL.
     </div>
   </div>
   <!-- Loading -->
@@ -545,10 +545,11 @@
 </div>
 <script>
 // ─────────────────────────────────────────────
-// CONFIG — replace with your actual API key
+// CONFIG — set this to your deployed Cloudflare Worker URL
+// e.g. 'https://sea-vault-api.your-subdomain.workers.dev'
+// Leave empty string to use mock data for local dev
 // ─────────────────────────────────────────────
-const OPENSEA_API_KEY = 'YOUR_OPENSEA_API_KEY';
-const OPENSEA_BASE    = 'https://api.opensea.io/api/v2';
+const WORKER_URL = '';
 // ─────────────────────────────────────────────
 // MAIN SEARCH HANDLER
 // ─────────────────────────────────────────────
@@ -560,7 +561,6 @@ async function searchWallet() {
     showError('Please enter a wallet address or ENS name.');
     return;
   }
-  // Basic format check
   const isAddress = /^0x[a-fA-F0-9]{40}$/.test(input);
   const isENS     = input.endsWith('.eth');
   if (!isAddress && !isENS) {
@@ -570,49 +570,56 @@ async function searchWallet() {
   setLoading(true);
   document.getElementById('results').style.display = 'none';
   try {
-    // ── SWAP THIS with real API calls when ready ──
-    // const data = await fetchFromOpenSea(input);
-    const data = await fetchMockData(input);
+    const data = WORKER_URL
+      ? await fetchFromWorker(input)
+      : await fetchMockData(input);
     renderResults(input, data);
   } catch (err) {
-    showError('Failed to fetch data. Check your API key or try again later.');
+    showError('Failed to fetch data. Check your Worker URL or try again later.');
     console.error(err);
   } finally {
     setLoading(false);
   }
 }
 // ─────────────────────────────────────────────
-// OPENSEA API CALLS (real — uncomment when ready)
+// WORKER PROXY CALL (no API key exposed)
 // ─────────────────────────────────────────────
-async function fetchFromOpenSea(address) {
-  const headers = {
-    'accept': 'application/json',
-    'x-api-key': OPENSEA_API_KEY
-  };
-  // Fetch NFTs (treasures) from campaign collection
-  // Replace 'opensea-campaign' with the actual collection slug
-  const nftRes = await fetch(
-    `${OPENSEA_BASE}/chain/ethereum/account/${address}/nfts?collection=opensea-campaign&limit=50`,
-    { headers }
-  );
-  if (!nftRes.ok) throw new Error(`NFT fetch failed: ${nftRes.status}`);
-  const nftData = await nftRes.json();
-  // Fetch account stats / XP
-  // Note: XP endpoint depends on OpenSea's campaign API — check their docs
-  // const xpRes = await fetch(`${OPENSEA_BASE}/rewards/${address}`, { headers });
-  // const xpData = await xpRes.json();
+async function fetchFromWorker(address) {
+  const res = await fetch(`${WORKER_URL}/api/wallet/${encodeURIComponent(address)}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || `Worker returned ${res.status}`);
+  }
+  const data = await res.json();
+  // Map worker response to render format
   return {
-    nfts: nftData.nfts || [],
-    xp: 0,          // replace with xpData value
-    xpHistory: [],   // replace with actual history
-    level: 1
+    xp: data.xp || 0,
+    level: data.level || 1,
+    xpHistory: (data.xpHistory || []).map(ev => ({
+      action: ev.action,
+      points: ev.points,
+      date: ev.date,
+      icon: ev.icon || '🎁'
+    })),
+    nfts: (data.nfts || []).map(nft => ({
+      name: nft.name,
+      collection: nft.collection,
+      rarity: nft.rarity || 'common',
+      image: nft.image || null,
+      emoji: rarityEmoji(nft.rarity),
+      opensea_url: nft.opensea_url || null
+    }))
   };
 }
+function rarityEmoji(rarity) {
+  const map = { legendary: '🏆', epic: '💎', rare: '🌟', common: '🎁' };
+  return map[rarity] || '🎁';
+}
 // ─────────────────────────────────────────────
-// MOCK DATA (for design preview)
+// MOCK DATA (used when WORKER_URL is empty)
 // ─────────────────────────────────────────────
 async function fetchMockData(address) {
-  await new Promise(r => setTimeout(r, 1800)); // simulate latency
+  await new Promise(r => setTimeout(r, 1200));
   return {
     xp: 4250,
     level: 7,
@@ -642,15 +649,15 @@ async function fetchMockData(address) {
 // RENDER
 // ─────────────────────────────────────────────
 function renderResults(address, data) {
-  // Wallet address
   document.getElementById('displayAddress').textContent = address;
-  // Stats
   document.getElementById('totalXP').textContent       = data.xp.toLocaleString();
   document.getElementById('totalTreasures').textContent = data.nfts.length;
   document.getElementById('campaignLevel').textContent  = `Lv.${data.level}`;
   document.getElementById('xpRank').textContent        = `Rank: ${calcRank(data.xp)}`;
   document.getElementById('treasureSub').textContent   = `${data.nfts.filter(n => n.rarity === 'legendary').length} Legendary`;
   document.getElementById('levelSub').textContent      = 'Season 1';
+  // Hide API note once results are shown
+  document.getElementById('apiNote').style.display = 'none';
   // Treasures
   const grid = document.getElementById('treasureGrid');
   document.getElementById('treasureCount').textContent = `${data.nfts.length} items`;
@@ -662,14 +669,21 @@ function renderResults(address, data) {
       const card = document.createElement('div');
       card.className = 'treasure-card';
       card.style.animationDelay = `${i * 0.05}s`;
+      // Use real image if available, otherwise emoji placeholder
+      const imgHtml = nft.image
+        ? `<img class="treasure-img" src="${nft.image}" alt="${nft.name}" loading="lazy" onerror="this.outerHTML='<div class=\\'treasure-img-placeholder\\'>${nft.emoji || '🎁'}</div>'">`
+        : `<div class="treasure-img-placeholder">${nft.emoji || '🎁'}</div>`;
       card.innerHTML = `
-        <div class="treasure-img-placeholder">${nft.emoji || '🎁'}</div>
+        ${imgHtml}
         <div class="treasure-info">
           <div class="treasure-name">${nft.name}</div>
           <div class="treasure-collection">${nft.collection}</div>
           <span class="treasure-rarity rarity-${nft.rarity}">${nft.rarity}</span>
         </div>
       `;
+      if (nft.opensea_url) {
+        card.onclick = () => window.open(nft.opensea_url, '_blank');
+      }
       grid.appendChild(card);
     });
   }
@@ -713,7 +727,6 @@ function setLoading(on) {
   document.getElementById('loading').style.display  = on ? 'block' : 'none';
   document.getElementById('searchBtn').disabled     = on;
 }
-// Enter key support
 document.getElementById('walletInput').addEventListener('keydown', e => {
   if (e.key === 'Enter') searchWallet();
 });

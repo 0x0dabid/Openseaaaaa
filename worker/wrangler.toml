@@ -1,0 +1,6 @@
+name = "sea-vault-api"
+main = "index.js"
+compatibility_date = "2024-12-01"
+
+# After deploying, add your secret:
+#   npx wrangler secret put OPENSEA_API_KEY
